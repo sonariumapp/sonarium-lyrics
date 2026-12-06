@@ -68,26 +68,20 @@ the app version that wrote them.
 
 ## integration
 
-the engine takes its side effects as dependencies:
+the engine takes its side effects as dependencies, so it stays testable and
+never reaches for a browser global:
 
 ```ts
 import type { LyricsEngineDependencies } from '@sonarium/lyrics';
-
-const deps: LyricsEngineDependencies = {
-  http: {
-    // prefer the rust http bridge on android; no cors, no browser fetch
-    fetch: (url) => invoke('http_fetch', { request: { url, method: 'GET' } }),
-  },
-  nuclearLyrics: async (track, signal) => {
-    // adapt the installed lyrics plugin host into one normalized result
-    const results = await lyricsHost.getLyricsForTrack(track);
-    return pickBestAttributed(results, signal);
-  },
-  logger: {
-    warn: (message) => Logger.lyrics.warn(message),
-  },
-};
 ```
+
+- `http.fetch(url)` — the app passes the rust http bridge on android. no cors,
+  no browser fetch, no cookies.
+- `nuclearLyrics(track, signal)` — the app adapts the installed lyrics plugin
+  host (`lyricsHost.getLyricsForTrack`) and returns one normalized
+  `LyricsProviderResult` (`source`, `synced`, `plain`, optional
+  `instrumental`). the adapter lives in `mobileLyrics/providers.ts`.
+- `logger` — optional; never pass lyrics or tokens to it.
 
 the pure helpers are safe to use on their own:
 
