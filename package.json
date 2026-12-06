@@ -1,0 +1,27 @@
+{
+  "name": "@sonarium/lyrics",
+  "version": "0.1.0",
+  "description": "Sonarium's lyrics rules: lookup normalization, LRC parsing, provider order, and the offline lyrics format.",
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "author": "Sonarium",
+  "homepage": "https://git.cafe/sonariumapp/sonarium-lyrics",
+  "repository": {
+    "type": "git",
+    "url": "https://git.cafe/sonariumapp/sonarium-lyrics.git"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "test": "vitest --run",
+    "type-check": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.1"
+  }
+}
