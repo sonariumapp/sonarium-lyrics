@@ -1,51 +1,53 @@
 # sonarium-lyrics
 
-Everything Sonarium agrees on about lyrics: how a track is normalized for a
-lookup, which providers run in which order, how LRC is parsed, and the exact
-format used for lyrics saved next to an offline download.
+the lyrics rules for sonarium: how a track is normalized, which providers we
+try, how lrc is parsed, and the exact payload we keep with an offline download.
 
-The Android app consumes this format today; this repo is the source of truth
-for the rules and the place where the runtime engine will live once it is
-extracted from `sonarium-app/packages/player/src/services/mobileLyrics`.
+this repo is the contract. the android app still carries the runtime copy at
+`sonarium-app/packages/player/src/services/mobileLyrics`; the two must not
+drift. when a rule changes here, change the app and its tests in the same pass.
 
-## Rules
+## what lives here
 
-1. **Plugins first.** An installed lyrics plugin (`lyricsHost`) is always tried
-   before the built-in HTTP providers.
-2. **No auth, no accounts.** Built-in providers only need the cleaned track
-   title, artist and duration.
-3. **Synced wins when it fits.** Prefer line-synced lyrics whose duration is
-   within 15 seconds of the track. A plain match is still better than nothing.
-4. **Never show the wrong song.** Title must match; artist must share a
-   meaningful token unless the duration is within 2 seconds.
-5. **Cache is bounded.** The runtime keeps a small in-memory LRU and a
-   cooldown/backoff for providers that rate-limit.
-6. **Offline is a snapshot.** Downloading a track stores the lyrics that were
-   available at download time. It never blocks or fails the audio download.
+- `src/metadata.ts` — title/artist cleanup and the match scorer
+- `src/lrc.ts` — lrc parsing, timestamp stripping, active-line lookup
+- `src/offline.ts` — the `.lyrics.json` payload and its version guard
+- `src/providers.ts` — provider order, endpoints and transport
+- `src/types.ts` — shared track/result/provider types
 
-## Provider order
+## lookup order
 
-| Order | Provider | Transport | Synced | Notes |
-| --- | --- | --- | --- | --- |
-| 1 | Installed lyrics plugin | host | yes | normalized host result |
-| 2 | LRCLIB | HTTP | yes | no auth, primary fallback |
-| 3 | NetEase | HTTP | yes | search + lyric endpoint |
-| 4 | Kugou | HTTP | yes | search + KRC/LRC candidate |
-| 5 | Genius | HTTP | no | plain only |
-| 6 | OVH | HTTP | no | plain fallback, rate-limited |
+1. installed lyrics plugin (`lyricsHost`)
+2. lrclib
+3. netease
+4. kugou
+5. genius
+6. ovh
 
-See `src/providers.ts` for endpoints and implementation notes.
+rules:
 
-## Offline lyrics
+- built-in providers need no account and no api key.
+- prefer synced lyrics whose duration is within 15s of the track. plain lyrics
+  are still better than nothing.
+- the title must match. the artist must share a meaningful token, unless the
+  duration is within 2s.
+- never guess a different recording. a miss is better than wrong lyrics.
+- keep the in-memory cache bounded and honour provider cooldowns.
 
-When a track is downloaded, the runtime fetches lyrics (8 second budget,
-best-effort) and writes:
+## offline lyrics
+
+when a track is downloaded, fetch lyrics with an 8 second budget and write them
+next to the audio file:
 
 ```
 $APPDATA/downloads/<download-key>.lyrics.json
 ```
 
-The payload is `OfflineLyrics` (`src/offline.ts`):
+playback reads this file before any network request. a missing or invalid file
+is not an error; the app falls back to the normal provider lookup. removing a
+download removes both the audio and the lyrics.
+
+payload:
 
 ```json
 {
@@ -53,43 +55,67 @@ The payload is `OfflineLyrics` (`src/offline.ts`):
   "source": "LRCLIB",
   "synced": true,
   "instrumental": false,
-  "lines": [{ "timeSec": 5, "text": "Stored line" }],
-  "plainText": "Stored line",
-  "raw": "[00:05.00] Stored line",
+  "lines": [{ "timeSec": 5, "text": "stored line" }],
+  "plainText": "stored line",
+  "raw": "[00:05.00] stored line",
   "fetchedAtIso": "2026-12-06T00:00:00.000Z"
 }
 ```
 
-Playback checks this file before hitting the network. Removing a download
-removes both the audio file and the lyrics file. A missing lyrics file is not
-an error; the player falls back to the normal provider lookup.
+the shape lives in `src/offline.ts`. bump `OFFLINE_LYRICS_VERSION` when it
+changes and keep a reader for the previous version; downloaded files outlive
+the app version that wrote them.
 
-## Integration contract
+## integration
 
-The engine needs three injected dependencies:
+the engine takes its side effects as dependencies:
 
 ```ts
-type LyricsEngineDependencies = {
-  http: { fetch(url: string): Promise<{ status: number; body: string }> };
-  nuclearLyrics?: (track, signal) => Promise<LyricsProviderResult | null>;
-  logger?: { debug?: (msg: string) => void; warn?: (msg: string) => void };
+import type { LyricsEngineDependencies } from '@sonarium/lyrics';
+
+const deps: LyricsEngineDependencies = {
+  http: {
+    // prefer the rust http bridge on android; no cors, no browser fetch
+    fetch: (url) => invoke('http_fetch', { request: { url, method: 'GET' } }),
+  },
+  nuclearLyrics: async (track, signal) => {
+    // adapt the installed lyrics plugin host into one normalized result
+    const results = await lyricsHost.getLyricsForTrack(track);
+    return pickBestAttributed(results, signal);
+  },
+  logger: {
+    warn: (message) => Logger.lyrics.warn(message),
+  },
 };
 ```
 
-The Android host provides `http` through the Rust HTTP bridge (no CORS) and
-`nuclearLyrics` through the installed plugin host.
+the pure helpers are safe to use on their own:
 
-## Testing
+```ts
+import { buildLyricsTarget, parseLrc, pickBestMatch } from '@sonarium/lyrics';
+
+const target = buildLyricsTarget(track);
+const lines = parseLrc(rawLrc);
+```
+
+## testing
 
 ```sh
-npm install
+npm ci
 npm test
 npm run type-check
 ```
 
-The tests cover LRC edge cases, title/artist matching, and the offline payload
-versioning rules.
+every matching or provider change needs a test. every payload change needs a
+version bump and a reader test.
 
-## License
+## rules for changes
+
+- no accounts, tokens, cookies or scraped web-player sessions.
+- don't log lyrics, search URLs or credentials.
+- keep provider requests to the cleaned title, artist and duration.
+- plain text is a fallback, not a reason to skip a synced result that fits.
+
+## license
 
 AGPL-3.0-only.
