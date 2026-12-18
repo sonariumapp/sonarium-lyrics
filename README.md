@@ -21,8 +21,7 @@ drift. when a rule changes here, change the app and its tests in the same pass.
 2. lrclib
 3. netease
 4. kugou
-5. genius
-6. ovh
+5. ovh
 
 rules:
 
@@ -33,6 +32,21 @@ rules:
   duration is within 2s.
 - never guess a different recording. a miss is better than wrong lyrics.
 - keep the in-memory cache bounded and honour provider cooldowns.
+- provider fixes must not log lyrics, search URLs or credentials.
+
+provider rules:
+
+- netease sends `User-Agent` and `Referer: https://music.163.com/` on both
+  requests. search uses `/api/search/get?s=<artist> <title>&type=1&limit=8`
+  with `name`, `artists[].name` and `duration` (ms), then
+  `/api/song/lyric?id=...&lv=1&kv=1&tv=-1`. `pureMusic` means instrumental;
+  `nolyric` means no result.
+- ovh sends `User-Agent`, drops parenthetical suffixes from the title and
+  strips the `Paroles de la chanson ...` prefix some responses carry.
+- genius is not a built-in lookup provider. the official api needs a user
+  token and genius blocks lyric page fetches, so no automatic genius request
+  runs during playback. if genius is ever added, it is an explicit user action
+  that opens `https://genius.com/search?q=<artist> <title>` in the browser.
 
 ## offline lyrics
 
@@ -75,8 +89,9 @@ never reaches for a browser global:
 import type { LyricsEngineDependencies } from '@sonarium/lyrics';
 ```
 
-- `http.fetch(url)` — the app passes the rust http bridge on android. no cors,
-  no browser fetch, no cookies.
+- `http.fetch(url, init)` — the app passes the rust http bridge on android.
+  `init.headers` carries the static provider headers. no cors, no browser
+  fetch, no cookies or tokens.
 - `nuclearLyrics(track, signal)` — the app adapts the installed lyrics plugin
   host (`lyricsHost.getLyricsForTrack`) and returns one normalized
   `LyricsProviderResult` (`source`, `synced`, `plain`, optional

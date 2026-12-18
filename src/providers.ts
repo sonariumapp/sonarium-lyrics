@@ -1,11 +1,25 @@
 import type { LyricsSource } from './types';
 
+export const LYRICS_USER_AGENT = 'Sonarium/1.0';
+
+/** lyrics.ovh sometimes prefixes responses with "Paroles de la chanson ...". */
+export const cleanOvhLyrics = (value: unknown): string => {
+  const text = String(value ?? '').replace(/\r\n?/g, '\n');
+  return text
+    .replace(/^\uFEFF/, '')
+    .replace(/^\s*Paroles de la chanson[^\n]*(?:\n|$)/i, '')
+    .replace(/^\n+/, '')
+    .trim();
+};
+
 export type LyricsProviderDefinition = {
   id: LyricsSource;
   name: string;
   /** `plugin` runs inside the installed lyrics plugin host. */
   transport: 'plugin' | 'http';
   endpoint?: string;
+  /** Fixed headers for the provider's requests. No cookies or tokens. */
+  headers?: Record<string, string>;
   synced: boolean;
   notes: string;
 };
@@ -19,7 +33,6 @@ export const LYRICS_PROVIDER_ORDER: LyricsSource[] = [
   'lrclib',
   'netease',
   'kugou',
-  'genius',
   'ovh',
 ];
 
@@ -37,6 +50,7 @@ export const LYRICS_PROVIDERS: LyricsProviderDefinition[] = [
     name: 'LRCLIB',
     transport: 'http',
     endpoint: 'https://lrclib.net/api',
+    headers: { 'User-Agent': LYRICS_USER_AGENT },
     synced: true,
     notes:
       'Primary no-auth source. Uses /search with track_name, artist_name and duration. Respect cooldown/backoff.',
@@ -46,9 +60,13 @@ export const LYRICS_PROVIDERS: LyricsProviderDefinition[] = [
     name: 'NetEase Cloud Music',
     transport: 'http',
     endpoint: 'https://music.163.com/api',
+    headers: {
+      'User-Agent': LYRICS_USER_AGENT,
+      Referer: 'https://music.163.com/',
+    },
     synced: true,
     notes:
-      'Search then /song/lyric. Deduplicate by title, artist and duration. No account required.',
+      'GET /search/get?s=artist+title&type=1&limit=8, matching name, artists[].name and duration (ms), then GET /song/lyric?id=...&lv=1&kv=1&tv=-1. pureMusic means instrumental, nolyric means no result. No account required.',
   },
   {
     id: 'kugou',
@@ -60,22 +78,14 @@ export const LYRICS_PROVIDERS: LyricsProviderDefinition[] = [
       'Search by keyword, then download the KRC/LRC candidate. Decode base64 payloads safely.',
   },
   {
-    id: 'genius',
-    name: 'Genius',
-    transport: 'http',
-    endpoint: 'https://genius.com/api',
-    synced: false,
-    notes:
-      'Plain lyrics only. Search by cleaned title and artist, then fetch the song page.',
-  },
-  {
     id: 'ovh',
     name: 'OVH lyrics',
     transport: 'http',
     endpoint: 'https://api.lyrics.ovh',
+    headers: { 'User-Agent': LYRICS_USER_AGENT },
     synced: false,
     notes:
-      'Plain fallback. GET /v1/{artist}/{title}. No auth, but aggressively rate-limited.',
+      'Plain fallback. GET /v1/{artist}/{title} with parenthetical title suffixes removed, and strip the "Paroles de la chanson ..." prefix. No auth, but aggressively rate-limited.',
   },
 ];
 

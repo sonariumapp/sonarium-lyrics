@@ -5,14 +5,14 @@ const safe = (value: unknown): string => String(value ?? '').trim();
 export const cleanMetadataForLookup = (value: unknown): string =>
   safe(value)
     // YouTube titles: "Song | Official Lyric Video"
-    .replace(/\s+\|.*$/, '')
+    .replace(/(?:^|\s)\|.*$/, '')
     .replace(
-      /\s*[[(]\s*(?:feat\.?|ft\.?|with|official|remaster(?:ed)?|deluxe|live|bonus|radio\s+edit|version|video|hq|hd|audio|lyrics?|lirik|mv|m\/v|music\s+video|visuali[sz]er|karaoke)\b[^\])]*[\])]/gi,
+      /[[(]\s*(?:feat\.?|ft\.?|with|official|remaster(?:ed)?|deluxe|live|bonus|radio\s+edit|version|video|hq|hd|audio|lyrics?|lirik|mv|m\/v|music\s+video|visuali[sz]er|karaoke)\b[^\])]*[\])]/gi,
       '',
     )
-    .replace(/\s+(?:feat\.?|ft\.?)\s+.*$/i, '')
+    .replace(/(?:^|\s)(?:feat\.?|ft\.?)\s+.*$/i, '')
     .replace(
-      /\s*[-–]\s*(?:single|(?:\d{4}\s+)?remaster(?:ed)?|radio\s+edit|live)\b.*$/i,
+      /[-–]\s*(?:single|(?:\d{4}\s+)?remaster(?:ed)?|radio\s+edit|live)\b.*$/i,
       '',
     )
     .replace(/\s+/g, ' ')
@@ -20,8 +20,15 @@ export const cleanMetadataForLookup = (value: unknown): string =>
 
 export const cleanArtistForLookup = (value: unknown): string =>
   cleanMetadataForLookup(value)
-    .replace(/\s*-\s*Topic$/i, '')
-    .replace(/\s*VEVO$/i, '')
+    .replace(/-\s?Topic$/i, '')
+    .replace(/VEVO$/i, '')
+    .trim();
+
+/** lyrics.ovh matches on the base title, so drop any parenthetical suffix. */
+export const cleanTitleForOvh = (value: unknown): string =>
+  safe(value)
+    .replace(/\s*\([^)]*\)\s*/g, ' ')
+    .replace(/\s+/g, ' ')
     .trim();
 
 export const normalizeArtist = (track: LyricsTrack): string => {
@@ -45,7 +52,7 @@ export const buildLyricsTarget = (track: LyricsTrack): LyricsTarget => {
   let artist = channel;
   let title = fullTitle;
 
-  const parts = fullTitle.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+  const parts = fullTitle.match(/^(.+?)\s[-–—]\s(.+)$/);
   if (parts) {
     artist = parts[1].trim();
     title = parts[2].trim();
@@ -68,7 +75,7 @@ const normalizeForMatch = (value: unknown): string =>
     .toLowerCase()
     .normalize('NFKD')
     .replace(/[̀-ͯ]/g, '')
-    .replace(/[[(][^\])]*[\])]/g, ' ')
+    .replace(/[[(][^\])]{0,256}[\])]/g, ' ')
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim();
 
@@ -91,8 +98,19 @@ export const titleMatches = (
 };
 
 const ARTIST_FILLER_WORDS = new Set([
+  'a',
+  'an',
   'the',
   'and',
+  'of',
+  'in',
+  'on',
+  'to',
+  'for',
+  'at',
+  'by',
+  'with',
+  'from',
   'feat',
   'ft',
   'official',
@@ -109,7 +127,12 @@ export const artistMatches = (
   const hint = new Set(normalizeForMatch(target.artistHint).split(' '));
   return normalizeForMatch(found)
     .split(' ')
-    .some((word) => word && !ARTIST_FILLER_WORDS.has(word) && hint.has(word));
+    .some(
+      (word) =>
+        word.length > 1 &&
+        !ARTIST_FILLER_WORDS.has(word) &&
+        hint.has(word),
+    );
 };
 
 export type LyricsMatchCandidate<T> = {

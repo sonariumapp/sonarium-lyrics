@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  artistMatches,
   buildLyricsTarget,
   cleanArtistForLookup,
   cleanMetadataForLookup,
+  cleanTitleForOvh,
   pickBestMatch,
+  titleMatches,
 } from '../src/metadata';
 
 describe('lyrics metadata', () => {
@@ -80,5 +83,55 @@ describe('lyrics metadata', () => {
     );
 
     expect(result).toBeNull();
+  });
+
+  it('does not match an artist on a filler word alone', () => {
+    expect(artistMatches('A Somebody', { artistHint: 'A Perfect Circle' })).toBe(
+      false,
+    );
+    expect(
+      artistMatches('Perfect Circle', { artistHint: 'A Perfect Circle' }),
+    ).toBe(true);
+  });
+
+  it('keeps a synced match inside the 15s window and rejects beyond it', () => {
+    const target = {
+      title: 'Song',
+      fullTitle: 'Song',
+      artistHint: 'Artist',
+      durationSec: 200,
+    };
+    const candidate = (durationSec: number) => [
+      {
+        title: 'Song',
+        artist: 'Artist',
+        durationSec,
+        hasSynced: true,
+        value: durationSec,
+      },
+    ];
+
+    expect(pickBestMatch(candidate(215), target)?.syncFits).toBe(true);
+    const beyond = pickBestMatch(candidate(216), target);
+    expect(beyond?.syncFits).toBe(false);
+    expect(beyond?.item.value).toBe(216);
+  });
+
+  it('matches titles with accents, punctuation and edition markers', () => {
+    expect(
+      titleMatches('Beyoncé (Live)', { title: 'Beyonce', fullTitle: 'Beyonce' }),
+    ).toBe(true);
+    expect(
+      titleMatches('Completely Different', {
+        title: 'Song',
+        fullTitle: 'Song',
+      }),
+    ).toBe(false);
+  });
+
+  it('cleans parenthetical suffixes for ovh lookups', () => {
+    expect(cleanTitleForOvh('Song (Live at Wembley)')).toBe('Song');
+    expect(cleanTitleForOvh('Song (2019 Remaster) (Remix)')).toBe('Song');
+    expect(cleanTitleForOvh('Song')).toBe('Song');
   });
 });

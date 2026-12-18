@@ -13,13 +13,7 @@ export type LyricsLine = {
   text: string;
 };
 
-export type LyricsSource =
-  | 'nuclear'
-  | 'lrclib'
-  | 'netease'
-  | 'kugou'
-  | 'genius'
-  | 'ovh';
+export type LyricsSource = 'nuclear' | 'lrclib' | 'netease' | 'kugou' | 'ovh';
 
 export type LyricsResult = {
   source: string;
@@ -60,8 +54,15 @@ export type LyricsHttpResponse = {
   body: string;
 };
 
+export type LyricsHttpRequestInit = {
+  headers?: Record<string, string>;
+};
+
 export type LyricsHttp = {
-  fetch: (url: string) => Promise<LyricsHttpResponse>;
+  fetch: (
+    url: string,
+    init?: LyricsHttpRequestInit,
+  ) => Promise<LyricsHttpResponse>;
 };
 
 export type LyricsLogger = {
