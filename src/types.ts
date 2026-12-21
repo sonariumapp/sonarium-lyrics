@@ -55,7 +55,10 @@ export type LyricsHttpResponse = {
 };
 
 export type LyricsHttpRequestInit = {
+  method?: 'GET' | 'POST';
   headers?: Record<string, string>;
+  body?: string;
+  signal?: AbortSignal;
 };
 
 export type LyricsHttp = {
@@ -83,5 +86,40 @@ export type NuclearLyricsLookup = (
 export type LyricsEngineDependencies = {
   http: LyricsHttp;
   nuclearLyrics?: NuclearLyricsLookup;
+  logger?: LyricsLogger;
+};
+
+export type LyricsTranslationProvider = 'libretranslate';
+
+export type LyricsTranslationOptions = {
+  /** Base URL or full `/translate` URL of the LibreTranslate instance. */
+  endpoint: string;
+  /** Sonarium locale (e.g. `he_IL`) or LibreTranslate language code. */
+  targetLanguage: string;
+  /** Source locale/code, or `auto` (default) to let LibreTranslate detect it. */
+  sourceLanguage?: string;
+  apiKey?: string;
+  signal?: AbortSignal;
+  /** Max lines per `/translate` request. Defaults to 20. */
+  batchSize?: number;
+};
+
+export type LyricsTranslationInput = Pick<
+  LyricsResult,
+  'lines' | 'plainText' | 'instrumental'
+>;
+
+export type LyricsTranslationResult = {
+  provider: LyricsTranslationProvider;
+  sourceLanguage: string;
+  targetLanguage: string;
+  lines: LyricsLine[];
+  plainText: string;
+  /** False when the input was instrumental/empty, or already in the target language. */
+  translated: boolean;
+};
+
+export type LyricsTranslationDependencies = {
+  http: LyricsHttp;
   logger?: LyricsLogger;
 };
