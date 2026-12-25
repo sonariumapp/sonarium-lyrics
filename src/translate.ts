@@ -30,8 +30,8 @@ export class LyricsTranslationError extends Error {
   readonly provider = 'libretranslate';
   readonly status?: number;
 
-  constructor(message: string, options?: { status?: number; cause?: unknown }) {
-    super(message, options?.cause === undefined ? undefined : { cause: options.cause });
+  constructor(message: string, options?: { status?: number }) {
+    super(message);
     this.name = 'LyricsTranslationError';
     this.status = options?.status;
   }
@@ -39,7 +39,7 @@ export class LyricsTranslationError extends Error {
 
 export const toLibreTranslateLanguage = (language: unknown): string => {
   const raw = String(language ?? '').trim();
-  if (!raw) {
+  if (!raw || raw.toLowerCase() === 'auto') {
     return '';
   }
 
@@ -62,14 +62,47 @@ export const toLibreTranslateLanguage = (language: unknown): string => {
 };
 
 const normalizeEndpoint = (endpoint: unknown): string => {
-  const base = String(endpoint ?? '').trim().replace(/\/+$/, '');
+  const base = String(endpoint ?? '').trim();
   if (!base) {
     throw new LyricsTranslationError('LibreTranslate endpoint is required');
   }
-  return base.endsWith('/translate') ? base : `${base}/translate`;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(base);
+  } catch {
+    throw new LyricsTranslationError('LibreTranslate endpoint is invalid');
+  }
+  if (
+    (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash
+  ) {
+    throw new LyricsTranslationError('LibreTranslate endpoint is invalid');
+  }
+
+  const path = parsed.pathname.replace(/\/+$/, '');
+  parsed.pathname = path.toLowerCase().endsWith('/translate')
+    ? path
+    : `${path}/translate`;
+  return parsed.toString();
 };
 
 const hasTranslatableText = (text: string): boolean => /\p{L}|\p{N}/u.test(text);
+
+const isAbortError = (error: unknown): boolean =>
+  typeof error === 'object' &&
+  error !== null &&
+  'name' in error &&
+  (error as { name?: unknown }).name === 'AbortError';
+
+const throwIfAborted = (signal?: AbortSignal): void => {
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+};
 
 type FetchJson = (
   http: LyricsHttp,
@@ -79,6 +112,7 @@ type FetchJson = (
 ) => Promise<Record<string, unknown>>;
 
 const fetchLibreTranslate: FetchJson = async (http, url, body, signal) => {
+  throwIfAborted(signal);
   let response;
   try {
     response = await http.fetch(url, {
@@ -92,10 +126,12 @@ const fetchLibreTranslate: FetchJson = async (http, url, body, signal) => {
       signal,
     });
   } catch (error) {
-    throw new LyricsTranslationError('LibreTranslate request failed', {
-      cause: error,
-    });
+    if (signal?.aborted || isAbortError(error)) {
+      throw error;
+    }
+    throw new LyricsTranslationError('LibreTranslate request failed');
   }
+  throwIfAborted(signal);
 
   if (response.status < 200 || response.status >= 300) {
     throw new LyricsTranslationError(
@@ -107,10 +143,8 @@ const fetchLibreTranslate: FetchJson = async (http, url, body, signal) => {
   let parsed: unknown;
   try {
     parsed = JSON.parse(response.body);
-  } catch (error) {
-    throw new LyricsTranslationError('LibreTranslate returned invalid JSON', {
-      cause: error,
-    });
+  } catch {
+    throw new LyricsTranslationError('LibreTranslate returned invalid JSON');
   }
 
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -131,6 +165,7 @@ const requestTranslation = async (
     signal?: AbortSignal;
   },
 ): Promise<string[]> => {
+  throwIfAborted(options.signal);
   const payload: Record<string, unknown> = {
     q: texts.length === 1 ? texts[0] : texts,
     source: options.sourceLanguage,
@@ -190,12 +225,15 @@ export const createLyricsTranslationEngine = (
   deps: LyricsTranslationDependencies,
   config: { maxCacheEntries?: number } = {},
 ) => {
-  const maxCacheEntries = Math.max(
-    0,
-    Math.floor(
-      config.maxCacheEntries ?? DEFAULT_LIBRETRANSLATE_CACHE_SIZE,
-    ) || 0,
+  const rawMaxCacheEntries = Number(
+    config.maxCacheEntries ?? DEFAULT_LIBRETRANSLATE_CACHE_SIZE,
   );
+  const maxCacheEntries =
+    rawMaxCacheEntries === Number.POSITIVE_INFINITY
+      ? Number.MAX_SAFE_INTEGER
+      : Number.isFinite(rawMaxCacheEntries)
+        ? Math.max(0, Math.floor(rawMaxCacheEntries))
+        : DEFAULT_LIBRETRANSLATE_CACHE_SIZE;
   const cache = new Map<string, string>();
 
   const cacheKey = (
@@ -244,6 +282,7 @@ export const createLyricsTranslationEngine = (
     }
 
     for (let index = 0; index < missing.length; index += context.batchSize) {
+      throwIfAborted(context.signal);
       const batch = missing.slice(index, index + context.batchSize);
       const translated = await requestTranslation(
         context.http,
@@ -251,31 +290,27 @@ export const createLyricsTranslationEngine = (
         batch,
         context,
       );
+      if (
+        translated.length !== batch.length ||
+        translated.some((value) => typeof value !== 'string' || !value.trim())
+      ) {
+        throw new LyricsTranslationError(
+          'LibreTranslate returned an empty translation',
+        );
+      }
       batch.forEach((text, batchIndex) => {
-        const value = translated[batchIndex];
-        if (typeof value === 'string' && value.length > 0) {
-          setCached(
-            cacheKey(
-              context.url,
-              context.sourceLanguage,
-              context.targetLanguage,
-              text,
-            ),
-            value,
-          );
-        } else {
-          setCached(
-            cacheKey(
-              context.url,
-              context.sourceLanguage,
-              context.targetLanguage,
-              text,
-            ),
+        setCached(
+          cacheKey(
+            context.url,
+            context.sourceLanguage,
+            context.targetLanguage,
             text,
-          );
-        }
+          ),
+          translated[batchIndex],
+        );
       });
     }
+    throwIfAborted(context.signal);
 
     return {
       translated: lines.map((text) => {
@@ -335,15 +370,12 @@ export const createLyricsTranslationEngine = (
       return unchanged();
     }
 
-    const batchSize = Math.max(
-      1,
-      Math.min(
-        64,
-        Math.floor(
-          options.batchSize ?? DEFAULT_LIBRETRANSLATE_BATCH_SIZE,
-        ) || DEFAULT_LIBRETRANSLATE_BATCH_SIZE,
-      ),
+    const rawBatchSize = Number(
+      options.batchSize ?? DEFAULT_LIBRETRANSLATE_BATCH_SIZE,
     );
+    const batchSize = Number.isNaN(rawBatchSize)
+      ? DEFAULT_LIBRETRANSLATE_BATCH_SIZE
+      : Math.max(1, Math.min(64, Math.floor(rawBatchSize)));
     const context = {
       http: deps.http,
       url,

@@ -358,4 +358,198 @@ describe('LibreTranslate lyrics translation engine', () => {
       'T:Three',
     ]);
   });
+
+  it('preserves abort semantics instead of wrapping them as translation errors', async () => {
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const { http, fetch } = createHttp(() => jsonResponse({}));
+    const engine = createLyricsTranslationEngine({ http });
+
+    await expect(
+      engine.translateLyrics(lyrics(), {
+        endpoint: 'https://translate.example.com',
+        targetLanguage: 'he_IL',
+        signal: preAborted.signal,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetch).not.toHaveBeenCalled();
+
+    const during = new AbortController();
+    const abortingHttp: LyricsHttp = {
+      fetch: async () => {
+        during.abort();
+        return jsonResponse({ translatedText: ['שלום'] });
+      },
+    };
+    const abortingEngine = createLyricsTranslationEngine({ http: abortingHttp });
+    await expect(
+      abortingEngine.translateLyrics(
+        {
+          lines: [{ timeSec: 1, text: 'Hello' }],
+          plainText: 'Hello',
+          instrumental: false,
+        },
+        {
+          endpoint: 'https://translate.example.com',
+          targetLanguage: 'he_IL',
+          signal: during.signal,
+        },
+      ),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('does not attach raw causes to sanitized translation errors', async () => {
+    const secret = 'secret-lyric-line-123';
+    const networkError = new Error(`failed ${secret}`);
+    const engine = createLyricsTranslationEngine({
+      http: {
+        fetch: async () => {
+          throw networkError;
+        },
+      },
+    });
+
+    try {
+      await engine.translateLyrics(
+        {
+          lines: [{ timeSec: 1, text: secret }],
+          plainText: secret,
+          instrumental: false,
+        },
+        {
+          endpoint: 'https://translate.example.com',
+          targetLanguage: 'he_IL',
+          apiKey: 'secret-api-key',
+        },
+      );
+      throw new Error('expected translation to fail');
+    } catch (error) {
+      expect(error).toMatchObject({
+        name: 'LyricsTranslationError',
+        message: 'LibreTranslate request failed',
+      });
+      expect(error).not.toHaveProperty('cause');
+      expect(JSON.stringify(error)).not.toContain(secret);
+      expect(JSON.stringify(error)).not.toContain('secret-api-key');
+    }
+  });
+
+  it('rejects auto and validates LibreTranslate endpoints', async () => {
+    const { http, fetch, calls } = createHttp((_url, init) => {
+      const body = JSON.parse(init?.body ?? '{}');
+      return jsonResponse({
+        translatedText: Array.isArray(body.q) ? body.q : [body.q],
+      });
+    });
+    const engine = createLyricsTranslationEngine({ http });
+    const input: LyricsTranslationInput = {
+      lines: [{ timeSec: 1, text: 'Hello' }],
+      plainText: 'Hello',
+      instrumental: false,
+    };
+
+    await expect(
+      engine.translateLyrics(input, {
+        endpoint: 'https://translate.example.com',
+        targetLanguage: 'auto',
+      }),
+    ).rejects.toMatchObject({
+      name: 'LyricsTranslationError',
+      message: 'Target language is required',
+    });
+
+    for (const endpoint of [
+      'not a url',
+      'ftp://translate.example.com',
+      'https://user:pass@translate.example.com',
+      'https://translate.example.com/?token=secret',
+      'https://translate.example.com/#hash',
+    ]) {
+      await expect(
+        engine.translateLyrics(input, {
+          endpoint,
+          targetLanguage: 'he_IL',
+        }),
+      ).rejects.toMatchObject({
+        name: 'LyricsTranslationError',
+        message: 'LibreTranslate endpoint is invalid',
+      });
+    }
+
+    await engine.translateLyrics(input, {
+      endpoint: 'https://translate.example.com/base/',
+      targetLanguage: 'he_IL',
+    });
+    await engine.translateLyrics(input, {
+      endpoint: 'https://translate.example.com/Translate',
+      targetLanguage: 'he_IL',
+    });
+    expect(calls.map((call) => call.url)).toEqual([
+      'https://translate.example.com/base/translate',
+      'https://translate.example.com/Translate',
+    ]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not cache empty translations and treats them as errors', async () => {
+    const { http, fetch } = createHttp((_url, init) => {
+      const body = JSON.parse(init?.body ?? '{}');
+      const text = Array.isArray(body.q) ? body.q[0] : body.q;
+      return jsonResponse({ translatedText: text === 'Hello' ? '' : 'שלום' });
+    });
+    const engine = createLyricsTranslationEngine({ http });
+    const input: LyricsTranslationInput = {
+      lines: [{ timeSec: 1, text: 'Hello' }],
+      plainText: 'Hello',
+      instrumental: false,
+    };
+    const options = {
+      endpoint: 'https://translate.example.com',
+      targetLanguage: 'he_IL',
+    };
+
+    await expect(engine.translateLyrics(input, options)).rejects.toMatchObject({
+      name: 'LyricsTranslationError',
+      message: 'LibreTranslate returned an empty translation',
+    });
+
+    const good = createHttp(() => jsonResponse({ translatedText: 'שלום' }));
+    const goodEngine = createLyricsTranslationEngine({ http: good.http });
+    const result = await goodEngine.translateLyrics(input, options);
+    expect(result.lines[0]?.text).toBe('שלום');
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('clamps batchSize zero to one line per request', async () => {
+    const { http, calls } = createHttp((_url, init) => {
+      const body = JSON.parse(init?.body ?? '{}');
+      return jsonResponse({
+        translatedText: Array.isArray(body.q) ? body.q : [body.q],
+      });
+    });
+    const engine = createLyricsTranslationEngine({ http });
+
+    const result = await engine.translateLyrics(
+      {
+        lines: [
+          { timeSec: 1, text: 'One' },
+          { timeSec: 2, text: 'Two' },
+        ],
+        plainText: 'One\nTwo',
+        instrumental: false,
+      },
+      {
+        endpoint: 'https://translate.example.com',
+        targetLanguage: 'he_IL',
+        batchSize: 0,
+      },
+    );
+
+    expect(calls).toHaveLength(2);
+    expect(calls.map((call) => JSON.parse(call.init?.body ?? '{}').q)).toEqual([
+      'One',
+      'Two',
+    ]);
+    expect(result.lines.map((line) => line.text)).toEqual(['One', 'Two']);
+  });
 });
